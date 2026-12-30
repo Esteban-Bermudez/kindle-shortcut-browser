@@ -18,6 +18,8 @@ EXTRACHROMEARGS=""
 
 CONFIG_DIR="${SHORTCUT_BROWSER_DIR:-/mnt/us/shortcutbrowser}"
 CONFIG_FILE="${CONFIG_FILE:-$CONFIG_DIR/config.sh}"
+SITES_FILE="${SITES_FILE:-$CONFIG_DIR/sites.conf}"
+LAUNCHER_HTML="${LAUNCHER_HTML:-$CONFIG_DIR/launcher.html}"
 LOG_FILE="${LOG_FILE:-$CONFIG_DIR/shortcut_browser.log}"
 PID_FILE="${PID_FILE:-/tmp/shortcut_browser.pid}"
 GUI_FLAG_FILE="${GUI_FLAG_FILE:-/tmp/shortcut_browser_gui_stopped}"
@@ -29,12 +31,16 @@ INPUT_DEVICES_FILE="${INPUT_DEVICES_FILE:-/proc/bus/input/devices}"
 [ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
 
 usage() {
-    echo "Usage: $0 [-u url] [-s scale] [-f|-w] [-t] [-h]"
+    echo "Usage: $0 [-u url | -n site_name] [-s scale] [-f|-w] [-t] [-h]"
 }
 
-while getopts ":u:s:fwth" opt; do
+SITE_NAME=""
+URL_SET=false
+
+while getopts ":u:n:s:fwth" opt; do
     case "$opt" in
-        u) FULLSCREEN_SITE="$OPTARG" ;;
+        u) FULLSCREEN_SITE="$OPTARG"; URL_SET=true ;;
+        n) SITE_NAME="$OPTARG" ;;
         s) BROWSERSCALING="$OPTARG" ;;
         f) GO_FULLSCREEN=true ;;
         w) GO_FULLSCREEN=false ;;
@@ -44,12 +50,102 @@ while getopts ":u:s:fwth" opt; do
     esac
 done
 
+html_escape() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
+lookup_site() {
+    target="$1"
+    [ -f "$SITES_FILE" ] || return 1
+    awk -F'|' -v t="$target" '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        {
+            name = $1
+            sub(/^[[:space:]]+/, "", name); sub(/[[:space:]]+$/, "", name)
+            if (name == t) {
+                url = substr($0, index($0, "|") + 1)
+                sub(/^[[:space:]]+/, "", url); sub(/[[:space:]]+$/, "", url)
+                print url
+                exit 0
+            }
+        }
+        END { exit 1 }
+    ' "$SITES_FILE"
+}
+
+build_launcher_html() {
+    [ -f "$SITES_FILE" ] || return 1
+    count=0
+    cards=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            ""|\#*) continue ;;
+            *"|"*) ;;
+            *) continue ;;
+        esac
+        name=$(printf '%s' "${line%%|*}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        url=$(printf '%s' "${line#*|}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        [ -n "$name" ] && [ -n "$url" ] || continue
+        esc_name=$(html_escape "$name")
+        esc_url=$(html_escape "$url")
+        host=$(printf '%s' "$url" | sed -e 's|^[a-zA-Z0-9+.-]*://||' -e 's|/.*$||')
+        esc_host=$(html_escape "$host")
+        cards="${cards}<a class=\"card\" href=\"${esc_url}\"><div class=\"title\">${esc_name}</div><div class=\"host\">${esc_host}</div></a>
+"
+        count=$((count + 1))
+    done < "$SITES_FILE"
+    [ "$count" -gt 0 ] || return 1
+    mkdir -p "$(dirname "$LAUNCHER_HTML")" 2>/dev/null || true
+    cat > "$LAUNCHER_HTML" <<EOF
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shortcut Browser</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; background: #fff; color: #111; font-family: sans-serif; }
+  h1 { margin: 0 0 18px; font-size: 26px; border-bottom: 3px solid #111; padding-bottom: 10px; }
+  .grid { display: block; }
+  .card { display: block; text-decoration: none; color: #111; border: 3px solid #111; border-radius: 14px; padding: 18px 20px; margin-bottom: 14px; background: #fff; }
+  .card:active { background: #111; color: #fff; }
+  .title { font-size: 22px; font-weight: bold; }
+  .host { font-size: 13px; color: #555; margin-top: 4px; word-break: break-all; }
+  .hint { margin-top: 20px; font-size: 13px; color: #555; text-align: center; }
+</style>
+</head>
+<body>
+<h1>Shortcut Browser</h1>
+<div class="grid">
+${cards}</div>
+<div class="hint">Short-press power button to exit</div>
+</body>
+</html>
+EOF
+    return 0
+}
+
 mkdir -p "$CONFIG_DIR" 2>/dev/null || true
 : > "$LOG_FILE" 2>/dev/null || true
 exec </dev/null >>"$LOG_FILE" 2>&1
 log() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE" 2>/dev/null || true
 }
+
+if [ -n "$SITE_NAME" ]; then
+    resolved=$(lookup_site "$SITE_NAME" || true)
+    if [ -n "$resolved" ]; then
+        FULLSCREEN_SITE="$resolved"
+    else
+        log "Site '$SITE_NAME' not found in $SITES_FILE"
+        eips 1 1 "Site not found: $SITE_NAME" 2>/dev/null || true
+        sleep 3
+        exit 1
+    fi
+elif [ "$URL_SET" = false ] && build_launcher_html; then
+    FULLSCREEN_SITE="file://$LAUNCHER_HTML"
+fi
 
 log "Starting Shortcut Browser: url=$FULLSCREEN_SITE scale=$BROWSERSCALING fullscreen=$GO_FULLSCREEN hide_toolbar=$HIDE_TOOLBAR"
 
