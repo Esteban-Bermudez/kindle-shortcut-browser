@@ -1,0 +1,6 @@
+*.sdr/
+*.log
+shortcutbrowser/config.sh
+documents/shortcutbrowser/config.sh
+documents/shortcutbrowser/sites.conf
+documents/shortcutbrowser/launcher.html
